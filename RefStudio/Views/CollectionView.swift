@@ -72,11 +72,16 @@ struct CollectionDetailView: View {
 
             Section("References") {
                 if collection.resources.isEmpty {
-                    Text("Nothing in this collection yet.")
+                    Text("Nothing here yet. Add references from their own page.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(collection.resources) { resource in
-                        Label(resource.title, systemImage: "photo")
+                        NavigationLink(destination: ResourceDetailView(resource: resource)) {
+                            Label(
+                                resource.title.isEmpty ? "Untitled" : resource.title,
+                                systemImage: "photo"
+                            )
+                        }
                     }
                 }
             }

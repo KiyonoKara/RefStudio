@@ -88,6 +88,14 @@ final class ResourceGroup {
     var name: String
     var descriptionText: String?
     var tags: [String]
+
+    /// Membership is many to many, and this is the inverse of `Resource.collections`.
+    ///
+    /// Declared explicitly rather than left to inference, because a one sided many to many would
+    /// let the two sides disagree about who belongs to what. The delete rule is nullify by
+    /// default, which is right. Deleting a collection removes the grouping, never the references
+    /// inside it.
+    @Relationship(inverse: \Resource.collections)
     var resources: [Resource]
 
     init(

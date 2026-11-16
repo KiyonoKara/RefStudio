@@ -17,6 +17,8 @@ struct ResourceDetailView: View {
     @Environment(\.libraryStorage) private var storage
     @Environment(\.dismiss) private var dismiss
 
+    @Query private var allCollections: [ResourceGroup]
+
     @State private var isConfirmingDelete = false
 
     var body: some View {
@@ -77,6 +79,24 @@ struct ResourceDetailView: View {
                     }
                 ))
             }
+
+            // Membership is edited here, on the reference, rather than by a picker inside a
+            // collection. One switch shows what is true and changes it. A button that means
+            // "add" or "remove" depending on state makes you read it before you trust it.
+            Section("Collections") {
+                if allCollections.isEmpty {
+                    Text("No collections yet. Create one from the Collections tab.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(allCollections) { collection in
+                        Toggle(
+                            collection.name.isEmpty ? "Untitled" : collection.name,
+                            isOn: membership(of: collection)
+                        )
+                    }
+                }
+            }
         }
         .navigationTitle(resource.title.isEmpty ? "Reference" : resource.title)
         .toolbar {
@@ -95,6 +115,26 @@ struct ResourceDetailView: View {
             Text(DeleteWarning.message(boardCount: ResourceDeleter.boardsContaining(resource).count))
         }
         .onDisappear { resource.updatedAt = Date() }
+    }
+
+    /// Membership as a switch.
+    ///
+    /// SwiftData keeps both sides in step, so writing one side is enough. The explicit check
+    /// before appending is because a toggle can be flipped twice quickly, and appending twice
+    /// would put the same collection in the list two times.
+    private func membership(of collection: ResourceGroup) -> Binding<Bool> {
+        Binding(
+            get: { resource.collections.contains { $0 === collection } },
+            set: { isMember in
+                if isMember {
+                    guard !resource.collections.contains(where: { $0 === collection }) else { return }
+                    resource.collections.append(collection)
+                } else {
+                    resource.collections.removeAll { $0 === collection }
+                }
+                try? modelContext.save()
+            }
+        )
     }
 
     /// Deletes the reference, its file, and every placement of it.
