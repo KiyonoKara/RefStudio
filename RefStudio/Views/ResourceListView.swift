@@ -21,6 +21,8 @@ struct LibraryView: View {
     @Query private var allCollections: [ResourceGroup]
 
     @State private var searchText = ""
+    /// The search text actually being filtered on. Kept behind the field by a short delay.
+    @State private var appliedSearch = ""
     @State private var selectedTag: String?
     @State private var selectedCollection: ResourceGroup?
     @State private var sortOrder: SortOrder = .newest
@@ -61,8 +63,8 @@ struct LibraryView: View {
         if let collection = selectedCollection {
             result = result.filter { collection.resources.contains($0) }
         }
-        if !searchText.isEmpty {
-            let query = searchText.lowercased()
+        if !appliedSearch.isEmpty {
+            let query = appliedSearch.lowercased()
             result = result.filter { resource in
                 resource.title.lowercased().contains(query)
                     || (resource.notes?.lowercased().contains(query) ?? false)
@@ -107,6 +109,14 @@ struct LibraryView: View {
         }
         .navigationTitle("Library")
         .searchable(text: $searchText, prompt: "Search references")
+        // Filtering and sorting the whole library on every keystroke is what makes typing feel
+        // heavy. The delay means it happens once you pause, and the task is cancelled if you
+        // keep typing.
+        .task(id: searchText) {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            appliedSearch = searchText
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Add Files", systemImage: "plus") { isPickingFiles = true }

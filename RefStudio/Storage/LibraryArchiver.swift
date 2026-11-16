@@ -33,12 +33,40 @@ nonisolated struct ArchiveReport: Equatable {
     }
 }
 
+/// What an export produced.
+nonisolated struct ArchiveWriteResult: Equatable {
+    let folder: URL
+    /// Files the library's records named but that were not on disk.
+    var missingFiles = 0
+
+    var summary: String {
+        guard missingFiles > 0 else { return "Backup written." }
+        let files = missingFiles == 1 ? "1 file was" : "\(missingFiles) files were"
+        return "Backup written, but \(files) missing from the library and not included."
+    }
+}
+
+/// One file to move. Carries its own name so the caller can tell which copies succeeded.
+nonisolated struct FileCopy: Sendable {
+    let source: URL
+    let destination: URL
+    let key: String
+}
+
+nonisolated struct ArchiveCopyPlan: Sendable {
+    var copies: [FileCopy] = []
+    var unsafeNames = 0
+}
+
 /// Writes and reads library backups.
 ///
 /// Restoring **merges**. Anything already present, matched by `portableID`, is left alone. That
-/// makes a restore safe to run twice, and it is the right behaviour for the main case, which is a
-/// fresh install with an empty library. A mode that replaces the library outright is a separate
-/// decision and has not been made.
+/// makes a restore safe to run twice, and it is right for the main case, a fresh install.
+///
+/// **Every file copy happens off the main actor.** A library is gigabytes, and the file picker's
+/// completion handler runs on the main thread. Copying there blocked the main thread until the
+/// whole restore finished, which made the picker look frozen and unresponsive. The plan is built
+/// on the main actor because it is cheap, and the copying is not.
 @MainActor
 struct LibraryArchiver {
 
@@ -53,12 +81,8 @@ struct LibraryArchiver {
 
     // MARK: - Writing
 
-    /// Writes a backup folder under `parent` and returns it.
-    ///
-    /// A file that is missing or unsafely named is skipped rather than failing the whole export.
-    /// A backup of almost everything beats no backup.
     @discardableResult
-    func write(to parent: URL) throws -> URL {
+    func write(to parent: URL) async throws -> ArchiveWriteResult {
         let folder = parent.appendingPathComponent(Self.folderName, isDirectory: true)
         if FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.removeItem(at: folder)
@@ -73,18 +97,21 @@ struct LibraryArchiver {
         let collections = try context.fetch(FetchDescriptor<ResourceGroup>())
         let boards = try context.fetch(FetchDescriptor<Board>())
 
-        for resource in resources {
-            for attachment in resource.attachments {
-                copy(attachment.storedFileName, from: storage.originalsDirectory, to: originals)
-                if let name = attachment.thumbnailFileName {
-                    copy(name, from: storage.thumbnailsDirectory, to: thumbnails)
-                }
-            }
+        // Records are built first and only name files that are on disk. The copy step then walks
+        // those records, so the manifest and the folder cannot disagree about what is included.
+        var missing = 0
+        let resourceRecords = resources.map {
+            Self.record(for: $0, storage: storage, missing: &missing)
         }
+
+        let plan = Self.exportPlan(
+            for: resourceRecords, storage: storage, originals: originals, thumbnails: thumbnails
+        )
+        _ = await Self.performCopies(plan)
 
         let manifest = LibraryManifest.make(
             exportedAt: Date(),
-            resources: resources.map(Self.record),
+            resources: resourceRecords,
             collections: collections.map(Self.record),
             boards: boards.map(Self.record)
         )
@@ -92,19 +119,12 @@ struct LibraryArchiver {
         let data = try ArchiveCoding.encoder().encode(manifest)
         try data.write(to: folder.appendingPathComponent(Self.manifestName))
 
-        return folder
-    }
-
-    private func copy(_ name: String, from source: URL, to destination: URL) {
-        guard let from = ArchiveSafety.resolve(name, in: source),
-              let to = ArchiveSafety.resolve(name, in: destination),
-              FileManager.default.fileExists(atPath: from.path) else { return }
-        try? FileManager.default.copyItem(at: from, to: to)
+        return ArchiveWriteResult(folder: folder, missingFiles: missing)
     }
 
     // MARK: - Reading
 
-    func read(from folder: URL) throws -> ArchiveReport {
+    func read(from folder: URL) async throws -> ArchiveReport {
         let manifestURL = folder.appendingPathComponent(Self.manifestName)
         guard let data = try? Data(contentsOf: manifestURL),
               let manifest = try? ArchiveCoding.decoder().decode(LibraryManifest.self, from: data) else {
@@ -124,12 +144,21 @@ struct LibraryArchiver {
         }
         let alreadyPresent = Set(restored.keys)
 
+        let incoming = manifest.resources.filter { !alreadyPresent.contains($0.portableID) }
+        let plan = Self.importPlan(for: incoming.flatMap(\.attachments), in: folder, storage: storage)
+        let copied = await Self.performCopies(plan)
+
+        if plan.unsafeNames > 0 {
+            report.skippedUnsafeNames += plan.unsafeNames
+            report.problems.append("Some file names in the backup were not ones this app would write, so they were skipped.")
+        }
+
         for record in manifest.resources {
             if alreadyPresent.contains(record.portableID) {
                 report.skippedExisting += 1
                 continue
             }
-            let resource = restore(record, from: folder, report: &report)
+            let resource = restore(record, copied: copied, report: &report)
             restored[record.portableID] = resource
             report.addedResources += 1
         }
@@ -187,7 +216,79 @@ struct LibraryArchiver {
         return report
     }
 
-    private func restore(_ record: ResourceRecord, from folder: URL, report: inout ArchiveReport) -> Resource {
+    // MARK: - Copying
+
+    /// The expensive part. Off the main actor, so a restore never freezes the interface.
+    nonisolated static func performCopies(_ plan: ArchiveCopyPlan) async -> Set<String> {
+        await Task.detached(priority: .utility) {
+            var done: Set<String> = []
+            for copy in plan.copies where FileManager.default.fileExists(atPath: copy.source.path) {
+                try? FileManager.default.removeItem(at: copy.destination)
+                if (try? FileManager.default.copyItem(at: copy.source, to: copy.destination)) != nil {
+                    done.insert(copy.key)
+                }
+            }
+            return done
+        }.value
+    }
+
+    static func importPlan(for attachments: [AttachmentRecord], in folder: URL, storage: LibraryStorage) -> ArchiveCopyPlan {
+        let originals = folder.appendingPathComponent(originalsFolder, isDirectory: true)
+        let thumbnails = folder.appendingPathComponent(thumbnailsFolder, isDirectory: true)
+        var plan = ArchiveCopyPlan()
+
+        for record in attachments {
+            guard let source = ArchiveSafety.resolve(record.storedFileName, in: originals) else {
+                plan.unsafeNames += 1
+                continue
+            }
+            plan.copies.append(FileCopy(
+                source: source,
+                destination: storage.originalURL(for: record.storedFileName),
+                key: record.storedFileName
+            ))
+
+            if let name = record.thumbnailFileName {
+                guard let thumbnailSource = ArchiveSafety.resolve(name, in: thumbnails) else {
+                    plan.unsafeNames += 1
+                    continue
+                }
+                plan.copies.append(FileCopy(
+                    source: thumbnailSource,
+                    destination: storage.thumbnailURL(for: name),
+                    key: name
+                ))
+            }
+        }
+        return plan
+    }
+
+    static func exportPlan(
+        for records: [ResourceRecord],
+        storage: LibraryStorage,
+        originals: URL,
+        thumbnails: URL
+    ) -> ArchiveCopyPlan {
+        var plan = ArchiveCopyPlan()
+        for record in records {
+            for attachment in record.attachments {
+                if let from = ArchiveSafety.resolve(attachment.storedFileName, in: storage.originalsDirectory),
+                   let to = ArchiveSafety.resolve(attachment.storedFileName, in: originals) {
+                    plan.copies.append(FileCopy(source: from, destination: to, key: attachment.storedFileName))
+                }
+                if let name = attachment.thumbnailFileName,
+                   let from = ArchiveSafety.resolve(name, in: storage.thumbnailsDirectory),
+                   let to = ArchiveSafety.resolve(name, in: thumbnails) {
+                    plan.copies.append(FileCopy(source: from, destination: to, key: name))
+                }
+            }
+        }
+        return plan
+    }
+
+    // MARK: - Building models
+
+    private func restore(_ record: ResourceRecord, copied: Set<String>, report: inout ArchiveReport) -> Resource {
         let resource = Resource(
             portableID: record.portableID,
             title: record.title,
@@ -200,55 +301,27 @@ struct LibraryArchiver {
         )
 
         resource.attachments = record.attachments.compactMap {
-            restore($0, from: folder, report: &report)
+            restore($0, copied: copied, report: &report)
         }
 
         context.insert(resource)
         return resource
     }
 
-    private func restore(_ record: AttachmentRecord, from folder: URL, report: inout ArchiveReport) -> Attachment? {
-        let originals = folder.appendingPathComponent(Self.originalsFolder, isDirectory: true)
-        guard let source = ArchiveSafety.resolve(record.storedFileName, in: originals) else {
-            report.skippedUnsafeNames += 1
-            report.problems.append("A file name in the backup was not one this app would write, so it was skipped.")
-            return nil
-        }
-        guard FileManager.default.fileExists(atPath: source.path) else {
+    private func restore(_ record: AttachmentRecord, copied: Set<String>, report: inout ArchiveReport) -> Attachment? {
+        guard copied.contains(record.storedFileName) else {
             report.skippedMissingFiles += 1
-            report.problems.append("A file named in the backup is missing.")
+            report.problems.append("A file named in the backup is missing, so one reference has no image.")
             return nil
         }
 
-        let destination = storage.originalURL(for: record.storedFileName)
-        try? FileManager.default.removeItem(at: destination)
-        do {
-            try FileManager.default.copyItem(at: source, to: destination)
-        } catch {
-            report.skippedMissingFiles += 1
-            report.problems.append("A file could not be copied into the library.")
-            return nil
-        }
-
-        // The thumbnail is optional. If it did not survive, the attachment records none rather
-        // than pointing at a file that is not there.
-        var restoredThumbnail: String?
-        if let name = record.thumbnailFileName,
-           let thumbnailSource = ArchiveSafety.resolve(
-               name, in: folder.appendingPathComponent(Self.thumbnailsFolder, isDirectory: true)
-           ),
-           FileManager.default.fileExists(atPath: thumbnailSource.path) {
-            let thumbnailDestination = storage.thumbnailURL(for: name)
-            try? FileManager.default.removeItem(at: thumbnailDestination)
-            if (try? FileManager.default.copyItem(at: thumbnailSource, to: thumbnailDestination)) != nil {
-                restoredThumbnail = name
-            }
-        }
+        // A thumbnail that did not survive is recorded as absent rather than pointing at nothing.
+        let thumbnail = record.thumbnailFileName.flatMap { copied.contains($0) ? $0 : nil }
 
         return Attachment(
             portableID: record.portableID,
             storedFileName: record.storedFileName,
-            thumbnailFileName: restoredThumbnail,
+            thumbnailFileName: thumbnail,
             originalFileName: record.originalFileName,
             typeIdentifier: record.typeIdentifier,
             byteCount: record.byteCount,
@@ -281,8 +354,18 @@ struct LibraryArchiver {
 
     // MARK: - Records
 
-    static func record(for resource: Resource) -> ResourceRecord {
-        ResourceRecord(
+    /// Builds a record, skipping anything the backup cannot contain.
+    static func record(for resource: Resource, storage: LibraryStorage, missing: inout Int) -> ResourceRecord {
+        var attachments: [AttachmentRecord] = []
+        for attachment in resource.attachments {
+            guard exists(attachment.storedFileName, in: storage.originalsDirectory) else {
+                missing += 1
+                continue
+            }
+            attachments.append(record(for: attachment, storage: storage))
+        }
+
+        return ResourceRecord(
             portableID: resource.portableID,
             title: resource.title,
             sourceURL: resource.sourceURL,
@@ -291,15 +374,26 @@ struct LibraryArchiver {
             tags: resource.tags,
             createdAt: resource.createdAt,
             updatedAt: resource.updatedAt,
-            attachments: resource.attachments.map(record(for:))
+            attachments: attachments
         )
     }
 
-    static func record(for attachment: Attachment) -> AttachmentRecord {
-        AttachmentRecord(
+    static func exists(_ name: String, in directory: URL) -> Bool {
+        guard let url = ArchiveSafety.resolve(name, in: directory) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    static func record(for attachment: Attachment, storage: LibraryStorage) -> AttachmentRecord {
+        // A thumbnail that is not on disk is not named.
+        var thumbnail = attachment.thumbnailFileName
+        if let name = thumbnail, !exists(name, in: storage.thumbnailsDirectory) {
+            thumbnail = nil
+        }
+
+        return AttachmentRecord(
             portableID: attachment.portableID,
             storedFileName: attachment.storedFileName,
-            thumbnailFileName: attachment.thumbnailFileName,
+            thumbnailFileName: thumbnail,
             originalFileName: attachment.originalFileName,
             typeIdentifier: attachment.typeIdentifier,
             byteCount: attachment.byteCount,
@@ -327,7 +421,6 @@ struct LibraryArchiver {
             name: board.name,
             createdAt: board.createdAt,
             updatedAt: board.updatedAt,
-            // A placement with no reference is meaningless, so it is not written.
             placements: board.placements.compactMap { placement in
                 guard let resource = placement.resource else { return nil }
                 return PlacementRecord(

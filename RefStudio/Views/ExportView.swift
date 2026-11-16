@@ -6,7 +6,8 @@ struct ExportView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.libraryStorage) private var storage
 
-    @State private var outcome: Result<URL, Error>?
+    @State private var outcome: Result<ArchiveWriteResult, Error>?
+    @State private var isWorking = false
 
     var body: some View {
         Form {
@@ -17,14 +18,25 @@ struct ExportView: View {
 
                 Button("Write Backup") { write() }
                     .buttonStyle(.borderedProminent)
+                    .disabled(isWorking)
+
+                if isWorking {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Copying your library. This can take a while.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             if let outcome {
                 Section("Result") {
                     switch outcome {
-                    case .success(let folder):
-                        Text("Saved.")
-                        Text(folder.path)
+                    case .success(let result):
+                        // A backup that quietly left files out is worse than one that says so.
+                        Text(result.summary)
+                        Text(result.folder.path)
                             .font(.caption)
                             .textSelection(.enabled)
                             .foregroundStyle(.secondary)
@@ -37,20 +49,27 @@ struct ExportView: View {
         .navigationTitle("Back Up")
     }
 
+    /// The copy runs off the main actor, so the interface stays live while a large library is
+    /// written. The work is reported while it happens rather than appearing to hang.
     private func write() {
         guard let storage else { return }
-        do {
-            let parent = try FileManager.default.url(
-                for: .documentDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            outcome = .success(
-                try LibraryArchiver(context: modelContext, storage: storage).write(to: parent)
-            )
-        } catch {
-            outcome = .failure(error)
+        isWorking = true
+
+        Task {
+            do {
+                let parent = try FileManager.default.url(
+                    for: .documentDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: nil,
+                    create: true
+                )
+                let result = try await LibraryArchiver(context: modelContext, storage: storage)
+                    .write(to: parent)
+                outcome = .success(result)
+            } catch {
+                outcome = .failure(error)
+            }
+            isWorking = false
         }
     }
 

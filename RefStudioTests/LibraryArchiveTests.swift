@@ -80,16 +80,16 @@ struct LibraryArchiveTests {
     // MARK: - Round trip
 
     @Test("a backup restores into an empty library")
-    func restoresIntoAFreshInstall() throws {
+    func restoresIntoAFreshInstall() async throws {
         let (sourceContext, sourceStorage, _) = try buildSourceLibrary()
         let exportParent = try makeFolder()
 
-        let folder = try LibraryArchiver(context: sourceContext, storage: sourceStorage)
-            .write(to: exportParent)
+        let folder = try await LibraryArchiver(context: sourceContext, storage: sourceStorage)
+            .write(to: exportParent).folder
 
         let freshStorage = try makeStorage()
         let freshContext = ModelContext(try makeContainer())
-        let report = try LibraryArchiver(context: freshContext, storage: freshStorage).read(from: folder)
+        let report = try await LibraryArchiver(context: freshContext, storage: freshStorage).read(from: folder)
 
         #expect(report.addedResources == 1)
         #expect(report.addedCollections == 1)
@@ -122,17 +122,17 @@ struct LibraryArchiveTests {
     }
 
     @Test("restoring twice changes nothing the second time")
-    func restoreIsIdempotent() throws {
+    func restoreIsIdempotent() async throws {
         let (sourceContext, sourceStorage, _) = try buildSourceLibrary()
-        let folder = try LibraryArchiver(context: sourceContext, storage: sourceStorage)
-            .write(to: try makeFolder())
+        let folder = try await LibraryArchiver(context: sourceContext, storage: sourceStorage)
+            .write(to: try makeFolder()).folder
 
         let freshStorage = try makeStorage()
         let freshContext = ModelContext(try makeContainer())
         let archiver = LibraryArchiver(context: freshContext, storage: freshStorage)
 
-        let first = try archiver.read(from: folder)
-        let second = try archiver.read(from: folder)
+        let first = try await archiver.read(from: folder)
+        let second = try await archiver.read(from: folder)
 
         #expect(first.addedResources == 1)
         #expect(second.addedResources == 0)
@@ -143,7 +143,7 @@ struct LibraryArchiveTests {
     // MARK: - Refusals
 
     @Test("refuses a backup written by a newer version")
-    func refusesNewerVersion() throws {
+    func refusesNewerVersion() async throws {
         let folder = try makeFolder()
         var manifest = LibraryManifest.make(exportedAt: Date(), resources: [], collections: [], boards: [])
         manifest.formatVersion = LibraryManifest.currentVersion + 1
@@ -151,30 +151,30 @@ struct LibraryArchiveTests {
 
         let archiver = LibraryArchiver(context: ModelContext(try makeContainer()), storage: try makeStorage())
 
-        #expect(throws: ArchiveProblem.unsupportedVersion(LibraryManifest.currentVersion + 1)) {
-            try archiver.read(from: folder)
+        await #expect(throws: ArchiveProblem.unsupportedVersion(LibraryManifest.currentVersion + 1)) {
+            try await archiver.read(from: folder)
         }
     }
 
     @Test("refuses a folder with no manifest")
-    func refusesMissingManifest() throws {
+    func refusesMissingManifest() async throws {
         let archiver = LibraryArchiver(context: ModelContext(try makeContainer()), storage: try makeStorage())
 
-        #expect(throws: ArchiveProblem.unreadableManifest) {
-            try archiver.read(from: try makeFolder())
+        await #expect(throws: ArchiveProblem.unreadableManifest) {
+            try await archiver.read(from: try makeFolder())
         }
     }
 
     @Test("refuses a manifest that is not JSON")
-    func refusesCorruptManifest() throws {
+    func refusesCorruptManifest() async throws {
         let folder = try makeFolder()
         try Data("not json at all".utf8)
             .write(to: folder.appendingPathComponent(LibraryArchiver.manifestName))
 
         let archiver = LibraryArchiver(context: ModelContext(try makeContainer()), storage: try makeStorage())
 
-        #expect(throws: ArchiveProblem.unreadableManifest) {
-            try archiver.read(from: folder)
+        await #expect(throws: ArchiveProblem.unreadableManifest) {
+            try await archiver.read(from: folder)
         }
     }
 
@@ -207,7 +207,7 @@ struct LibraryArchiveTests {
     }
 
     @Test("resolving a name keeps the result inside the folder")
-    func resolveStaysInside() throws {
+    func resolveStaysInside() async throws {
         let base = URL(fileURLWithPath: "/tmp/library/Originals")
 
         #expect(ArchiveSafety.resolve("../../etc/passwd", in: base) == nil)
@@ -217,7 +217,7 @@ struct LibraryArchiveTests {
     }
 
     @Test("a manifest naming an unsafe file is reported, not followed")
-    func unsafeFileNameInManifestIsSkipped() throws {
+    func unsafeFileNameInManifestIsSkipped() async throws {
         let folder = try makeFolder()
         try FileManager.default.createDirectory(
             at: folder.appendingPathComponent(LibraryArchiver.originalsFolder),
@@ -259,7 +259,7 @@ struct LibraryArchiveTests {
         try writeManifest(manifest, to: folder)
 
         let context = ModelContext(try makeContainer())
-        let report = try LibraryArchiver(context: context, storage: try makeStorage()).read(from: folder)
+        let report = try await LibraryArchiver(context: context, storage: try makeStorage()).read(from: folder)
 
         #expect(report.skippedUnsafeNames == 1)
         // The reference survives without its file, rather than the file being written outside the
@@ -271,10 +271,10 @@ struct LibraryArchiveTests {
     // MARK: - Partial damage
 
     @Test("a missing file is reported and the reference is kept")
-    func missingFileIsReported() throws {
+    func missingFileIsReported() async throws {
         let (sourceContext, sourceStorage, attachmentID) = try buildSourceLibrary()
-        let folder = try LibraryArchiver(context: sourceContext, storage: sourceStorage)
-            .write(to: try makeFolder())
+        let folder = try await LibraryArchiver(context: sourceContext, storage: sourceStorage)
+            .write(to: try makeFolder()).folder
 
         // Simulate a backup that lost a file.
         try FileManager.default.removeItem(
@@ -284,7 +284,7 @@ struct LibraryArchiveTests {
         )
 
         let freshContext = ModelContext(try makeContainer())
-        let report = try LibraryArchiver(context: freshContext, storage: try makeStorage()).read(from: folder)
+        let report = try await LibraryArchiver(context: freshContext, storage: try makeStorage()).read(from: folder)
 
         #expect(report.addedResources == 1)
         #expect(report.skippedMissingFiles == 1)
@@ -316,7 +316,7 @@ struct LibraryArchiveTests {
     // MARK: - Format
 
     @Test("the manifest is readable text, not a blob")
-    func manifestIsReadable() throws {
+    func manifestIsReadable() async throws {
         let manifest = LibraryManifest.make(exportedAt: Date(), resources: [], collections: [], boards: [])
         let data = try ArchiveCoding.encoder().encode(manifest)
         let text = try #require(String(data: data, encoding: .utf8))
@@ -327,7 +327,7 @@ struct LibraryArchiveTests {
     }
 
     @Test("a manifest survives a write and read unchanged")
-    func manifestRoundTrips() throws {
+    func manifestRoundTrips() async throws {
         let manifest = LibraryManifest.make(
             exportedAt: Date(timeIntervalSince1970: 1_700_000_000),
             resources: [],

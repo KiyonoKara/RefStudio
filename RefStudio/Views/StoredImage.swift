@@ -58,6 +58,16 @@ nonisolated enum ImageRequestPlanner {
     /// zoom is a good trade for keeping memory flat.
     static let upscaleTolerance: CGFloat = 1.5
 
+    /// Rounds a pixel size up to the next step.
+    ///
+    /// Without this, resizing an item changes the requested size on every frame, and the image
+    /// reloads and re-decodes sixty times a second for no visible gain. The step turns that into
+    /// a handful of reloads across a whole drag.
+    static func quantize(_ pixels: Int, step: Int = 256) -> Int {
+        guard pixels > 0 else { return step }
+        return ((pixels + step - 1) / step) * step
+    }
+
     static func plan(
         thumbnailURL: URL?,
         originalURL: URL?,
@@ -65,7 +75,7 @@ nonisolated enum ImageRequestPlanner {
         displayWidth: CGFloat,
         displayScale: CGFloat
     ) -> ImageRequest {
-        let needed = Int((displayWidth * displayScale).rounded(.up))
+        let needed = quantize(Int((displayWidth * displayScale).rounded(.up)))
 
         // Below the thumbnail's own size we are not losing anything, so use the smaller file.
         if needed <= Int(Double(thumbnailMaxPixelSize) * upscaleTolerance), let thumbnailURL {

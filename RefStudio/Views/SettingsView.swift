@@ -35,7 +35,7 @@ struct SettingsView: View {
             Section("Privacy") {
                 LabeledContent("Storage", value: "This device only")
                 Text("Your references and their files never leave this device. "
-                     + "Importing from a URL contacts that website; nothing else is sent anywhere.")
+                     + "Importing from a URL fetches the image from the website and no data leaves.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }

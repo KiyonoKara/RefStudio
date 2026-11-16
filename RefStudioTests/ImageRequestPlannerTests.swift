@@ -83,6 +83,33 @@ struct ImageRequestPlannerTests {
         #expect(request.url == nil)
     }
 
+    /// Resizing changes the drawn width on every frame. Without a step, each of those frames
+    /// would ask for a different decode size, so the image would reload and re-decode sixty times
+    /// a second for no visible gain.
+    @Test("a small change in size does not reload the image")
+    func smallChangesDoNotReload() {
+        // Deltas a drag actually produces between frames, not a deliberate large jump.
+        #expect(plan(displayWidth: 400).maxPixelSize == plan(displayWidth: 402).maxPixelSize)
+        #expect(plan(displayWidth: 400).url == plan(displayWidth: 402).url)
+        #expect(plan(displayWidth: 900).maxPixelSize == plan(displayWidth: 902).maxPixelSize)
+        // A jump big enough to cross a step does reload, which is the point of having steps.
+        #expect(plan(displayWidth: 900).maxPixelSize != plan(displayWidth: 940).maxPixelSize)
+    }
+
+    @Test("a large change in size does reload")
+    func largeChangesReload() {
+        #expect(plan(displayWidth: 400).maxPixelSize != plan(displayWidth: 1200).maxPixelSize)
+    }
+
+    @Test("quantising rounds up and never returns zero")
+    func quantiseRoundsUp() {
+        #expect(ImageRequestPlanner.quantize(0) == 256)
+        #expect(ImageRequestPlanner.quantize(1) == 256)
+        #expect(ImageRequestPlanner.quantize(256) == 256)
+        #expect(ImageRequestPlanner.quantize(257) == 512)
+        #expect(ImageRequestPlanner.quantize(1000) == 1024)
+    }
+
     @Test("an unmeasured width does not fetch the original")
     func unmeasuredWidthIsCheap() {
         // Before layout the width is zero. Loading originals at that point would be wasted work
