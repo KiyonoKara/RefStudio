@@ -6,7 +6,7 @@ import SwiftUI
 /// singleton. It is resolved exactly once, in `RefStudioApp.init`, because that is where the
 /// store is opened — the storage layout and the database must agree about where the library is,
 /// and two places computing it independently is how they drift apart.
-private struct LibraryStorageKey: @preconcurrency EnvironmentKey {
+private struct LibraryStorageKey: EnvironmentKey {
     static let defaultValue: LibraryStorage? = nil
 }
 
@@ -22,7 +22,7 @@ extension EnvironmentValues {
 /// One instance for the whole app, because the limits it enforces are only meaningful if they
 /// count every request the app makes. A coordinator per view would give each view its own
 /// allowance, which is the same as having none.
-private struct FetchCoordinatorKey: @preconcurrency EnvironmentKey {
+private struct FetchCoordinatorKey: EnvironmentKey {
     static let defaultValue: RequestCoordinator? = nil
 }
 

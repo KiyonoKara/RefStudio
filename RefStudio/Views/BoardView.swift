@@ -162,7 +162,7 @@ struct BoardView: View {
         let liveY = placement.y + (move?.dy ?? 0)
         let liveWidth = placement.width + (resize?.delta ?? 0)
 
-        return PlacementContent(placement: placement)
+        return PlacementContent(placement: placement, displayWidth: max(24, liveWidth * zoom))
             .frame(width: max(24, liveWidth * zoom))
             .overlay {
                 if isSelected {
@@ -554,23 +554,30 @@ private struct PendingPlaceholder: View {
 /// image, so the layout is correct *before* the picture loads and cannot jump when it does.
 private struct PlacementContent: View {
     let placement: Placement
-
-    @Environment(\.libraryStorage) private var storage
+    /// How wide this is drawn, in points. The image uses it to pick its own resolution.
+    let displayWidth: CGFloat
 
     var body: some View {
-        StoredImage(url: thumbnailURL) {
+        StoredImage(attachment: attachment, displayWidth: displayWidth) {
             MissingImagePlaceholder()
         }
         .aspectRatio(aspectRatio, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 3))
+        // A locked item has to be recognisable without selecting it. Otherwise you cannot tell
+        // why something will not move, and you unlock the wrong thing by accident.
+        .overlay(alignment: .topTrailing) {
+            if placement.isLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(5)
+                    .background(.thinMaterial, in: Circle())
+                    .padding(4)
+            }
+        }
     }
 
     private var attachment: Attachment? { placement.resource?.attachments.first }
-
-    private var thumbnailURL: URL? {
-        guard let storage, let name = attachment?.thumbnailFileName else { return nil }
-        return storage.thumbnailURL(for: name)
-    }
 
     private var aspectRatio: Double {
         guard let attachment, attachment.pixelHeight > 0 else { return 1 }

@@ -44,78 +44,49 @@ struct CollectionRow: View {
 }
 
 struct CollectionDetailView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query private var collections: [ResourceGroup]
-
-    let collection: ResourceGroup
-
-    @State private var name: String
-    @State private var descriptionText: String
-    @State private var tags: String
-
-    init(collection: ResourceGroup) {
-        self.collection = collection
-        self._name = State(initialValue: collection.name)
-        self._descriptionText = State(initialValue: collection.descriptionText ?? "")
-        self._tags = State(initialValue: collection.tags.joined(separator: ", "))
-    }
+    @Bindable var collection: ResourceGroup
 
     var body: some View {
         Form {
-            Section("Basic Information") {
-                TextField("Name", text: $name)
-                TextEditor(text: $descriptionText)
-                    .frame(minHeight: 100)
+            Section {
+                TextField("Name", text: $collection.name)
+
+                TextEditor(text: Binding(
+                    get: { collection.descriptionText ?? "" },
+                    set: { collection.descriptionText = $0.isEmpty ? nil : $0 }
+                ))
+                .frame(minHeight: 100)
             }
 
             Section("Tags") {
-                TextField("Tags (comma separated)", text: $tags)
+                TextField("Comma separated", text: Binding(
+                    get: { collection.tags.joined(separator: ", ") },
+                    set: { newValue in
+                        collection.tags = newValue
+                            .split(separator: ",")
+                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                            .filter { !$0.isEmpty }
+                    }
+                ))
             }
 
-            Section("Resources") {
-                ForEach(collection.resources) { resource in
-                    Text(resource.title)
-                        .font(.subheadline)
+            Section("References") {
+                if collection.resources.isEmpty {
+                    Text("Nothing in this collection yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(collection.resources) { resource in
+                        Label(resource.title, systemImage: "photo")
+                    }
                 }
             }
-
-            Section("Actions") {
-                Button("Save") {
-                    saveCollection()
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("Add Resource to Collection") {
-                    // This would open a view to select resources to add to this collection
-                    // For now, we'll just show a simple alert
-                    let alert = Alert(title: Text("Add Resource"), message: Text("This feature will allow you to add existing resources to this collection."), dismissButton: .default(Text("OK")))
-                    // In a real implementation, we would navigate to a view that shows all resources and allows selection
-                }
-                .buttonStyle(.borderedProminent)
-            }
         }
-        .navigationTitle("Edit Collection")
-        .onDisappear {
-            saveCollection()
-        }
-    }
-
-    private func saveCollection() {
-        collection.name = name
-        collection.descriptionText = descriptionText.isEmpty ? nil : descriptionText
-        collection.tags = tags.isEmpty ? [] : tags.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-
-        do {
-            try modelContext.save()
-        } catch {
-            print("Failed to save collection: \(error)")
-        }
+        .navigationTitle(collection.name.isEmpty ? "Collection" : collection.name)
     }
 }
 
 struct AddCollectionView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query private var collections: [ResourceGroup]
 
     @State private var name: String = ""
     @State private var descriptionText: String = ""
@@ -144,20 +115,15 @@ struct AddCollectionView: View {
     }
 
     private func addCollection() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let newCollection = ResourceGroup(
-            name: name,
+            name: trimmed.isEmpty ? "Untitled" : trimmed,
             descriptionText: descriptionText.isEmpty ? nil : descriptionText,
-            tags: tags.isEmpty ? [] : tags.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            tags: tags.isEmpty ? [] : tags.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         )
 
-        do {
-            try modelContext.insert(newCollection)
-            // Clear form
-            name = ""
-            descriptionText = ""
-            tags = ""
-        } catch {
-            print("Failed to add collection: \(error)")
-        }
+        // `insert(_:)` does not throw. Only `save()` does.
+        modelContext.insert(newCollection)
+        try? modelContext.save()
     }
 }

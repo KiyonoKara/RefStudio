@@ -33,7 +33,20 @@ final class Resource {
 
     var tags: [String]
     var collections: [ResourceGroup]
+
+    /// Attachments belong to the resource, so deleting the resource deletes them.
+    ///
+    /// The files behind them are not SwiftData's business. `ResourceDeleter` removes those.
+    @Relationship(deleteRule: .cascade)
     var attachments: [Attachment]
+
+    /// Everywhere this reference is placed. Deleting the resource removes those placements too.
+    ///
+    /// Without this the placement would survive with no resource and draw an empty placeholder
+    /// on a board forever.
+    @Relationship(deleteRule: .cascade, inverse: \Placement.resource)
+    var placements: [Placement] = []
+
     var createdAt: Date
     var updatedAt: Date
 

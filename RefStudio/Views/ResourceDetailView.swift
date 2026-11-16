@@ -13,8 +13,29 @@ import SwiftData
 struct ResourceDetailView: View {
     @Bindable var resource: Resource
 
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.libraryStorage) private var storage
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isConfirmingDelete = false
+
     var body: some View {
         Form {
+            // The picture comes first. Everything else on this screen is about the picture.
+            if let attachment = resource.attachments.first {
+                Section {
+                    StoredImage(
+                        attachment: attachment,
+                        // Wide enough to fill a phone screen at full detail. The loader decodes
+                        // from the original at this size rather than holding the whole file.
+                        displayWidth: 1024
+                    ) {
+                        MissingImagePlaceholder()
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
             Section {
                 TextField("Title", text: $resource.title)
 
@@ -58,6 +79,32 @@ struct ResourceDetailView: View {
             }
         }
         .navigationTitle(resource.title.isEmpty ? "Reference" : resource.title)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(role: .destructive) {
+                    isConfirmingDelete = true
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+        }
+        .confirmationDialog("Delete this reference?", isPresented: $isConfirmingDelete) {
+            Button("Delete", role: .destructive) { delete() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text(DeleteWarning.message(boardCount: ResourceDeleter.boardsContaining(resource).count))
+        }
         .onDisappear { resource.updatedAt = Date() }
+    }
+
+    /// Deletes the reference, its file, and every placement of it.
+    ///
+    /// The view is dismissed first. Deleting the model while this screen is still showing would
+    /// leave it reading from an object that no longer exists.
+    private func delete() {
+        guard let storage else { return }
+        let deleter = ResourceDeleter(context: modelContext, storage: storage)
+        dismiss()
+        Task { await deleter.delete([resource]) }
     }
 }

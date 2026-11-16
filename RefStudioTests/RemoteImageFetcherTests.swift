@@ -5,6 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 @testable import RefStudio
 
+@MainActor
 @Suite("Remote image fetch")
 struct RemoteImageFetcherTests {
 

@@ -121,7 +121,7 @@ struct RequestCoordinatorTests {
         policy.globalConcurrency = 8
         let coordinator = makeCoordinator(transport, policy: policy)
 
-        let tasks = try (1...6).map { index in
+        let tasks = (1...6).map { index in
             Task { try await coordinator.fetch(try url("https://example.com/\(index).png")) }
         }
 
@@ -142,7 +142,7 @@ struct RequestCoordinatorTests {
         policy.perOriginConcurrency = 3
         let coordinator = makeCoordinator(transport, policy: policy)
 
-        let tasks = try (1...9).map { index in
+        let tasks = (1...9).map { index in
             Task { try await coordinator.fetch(try url("https://host\(index).example.com/a.png")) }
         }
 

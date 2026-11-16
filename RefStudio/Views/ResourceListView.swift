@@ -26,6 +26,7 @@ struct LibraryView: View {
     @State private var sortOrder: SortOrder = .newest
     @State private var isPickingFiles = false
     @State private var problems: [String] = []
+    @State private var pendingDeletion: Resource?
 
     enum SortOrder: String, CaseIterable, Identifiable {
         case newest = "Newest first"
@@ -33,6 +34,17 @@ struct LibraryView: View {
         case title = "Title"
 
         var id: Self { self }
+    }
+
+    /// Deleting from the library removes the reference everywhere, including any board it sits on.
+    ///
+    /// That is the opposite of removing a placement, which never touches the library. The two are
+    /// separate on purpose and the wording of each says which one you are doing.
+    private func delete(_ resource: Resource) {
+        guard let storage else { return }
+        let deleter = ResourceDeleter(context: modelContext, storage: storage)
+        Task { await deleter.delete([resource]) }
+        pendingDeletion = nil
     }
 
     /// Every tag in use, so filtering offers what you actually have rather than a fixed list.
@@ -82,6 +94,13 @@ struct LibraryView: View {
                         LibraryCell(resource: resource)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            pendingDeletion = resource
+                        } label: {
+                            Label("Delete Reference", systemImage: "trash")
+                        }
+                    }
                 }
             }
             .padding()
@@ -157,6 +176,19 @@ struct LibraryView: View {
             case .failure(let error): problems = [error.localizedDescription]
             }
         }
+        .confirmationDialog(
+            "Delete this reference?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            presenting: pendingDeletion
+        ) { resource in
+            Button("Delete", role: .destructive) { delete(resource) }
+            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+        } message: { resource in
+            Text(DeleteWarning.message(boardCount: ResourceDeleter.boardsContaining(resource).count))
+        }
         .overlay(alignment: .bottom) {
             if !problems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -181,14 +213,12 @@ struct LibraryCell: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(.quaternary)
-                .aspectRatio(1, contentMode: .fit)
-                .overlay {
-                    Image(systemName: "photo")
-                        .font(.title)
-                        .foregroundStyle(.secondary)
-                }
+            StoredImage(attachment: resource.attachments.first, displayWidth: 160) {
+                MissingImagePlaceholder()
+            }
+            .frame(maxWidth: .infinity)
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
 
             Text(resource.title.isEmpty ? "Untitled" : resource.title)
                 .font(.subheadline)
