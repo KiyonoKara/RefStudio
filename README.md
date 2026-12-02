@@ -1,3 +1,3 @@
 # RefStudio
 
-An app.
+A native iOS app to add and view references.
